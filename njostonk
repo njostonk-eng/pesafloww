@@ -1,0 +1,156 @@
+# clone your empty GitHub repo
+git clone https://github.com/YOUR-USERNAME/pesaflow.git
+cd pesaflow
+
+# create React Native app inside repo
+npx react-native init PesaflowApp --version 0.74.0
+cd PesaflowApp
+
+# install dependencies
+npm install papaparse recharts framer-motion
+
+# replace App.js with Pesaflow code
+cat > App.js <<'EOF'
+import React, { useState, useMemo } from "react";
+import Papa from "papaparse";
+import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, BarChart, Bar, CartesianGrid, Legend } from "recharts";
+import { motion } from "framer-motion";
+
+const MPESA_GREEN = "#2DBF4F"; // Primary color like M-Pesa
+
+function parseDateOnly(d) {
+  const dt = new Date(d);
+  if (isNaN(dt)) return null;
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const day = String(dt.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function normalizeRow(row) {
+  const lower = {};
+  Object.keys(row).forEach((k) => (lower[k.trim().toLowerCase()] = row[k]));
+
+  const dateRaw = lower.date || lower.timestamp || lower.time || lower.transactiondate || Object.values(row)[0];
+  const typeRaw = lower.type || lower.transactiontype || lower.direction || lower.activity || lower.transaction;
+  const amtRaw = lower.amount || lower.value || lower.credit || lower.debit || lower.ammount;
+  const balRaw = lower.balance || lower.newbalance || lower.accountbalance;
+  const desc = lower.description || lower.details || lower.narration || lower.note || "";
+
+  const date = parseDateOnly(dateRaw);
+  let type = "unknown";
+  if (typeRaw) {
+    const t = String(typeRaw).toLowerCase();
+    if (t.includes("sent") || t.includes("withdraw") || t.includes("payment") || t.includes("debit") || t.includes("buy")) type = "sent";
+    else if (t.includes("received") || t.includes("paybill") || t.includes("credit") || t.includes("deposit")) type = "received";
+    else if (t.includes("transfer")) type = t.includes("from") ? "received" : "sent";
+  }
+
+  const amount = amtRaw ? Number(String(amtRaw).replace(/[^0-9.-]+/g, "")) : NaN;
+  const balance = balRaw ? Number(String(balRaw).replace(/[^0-9.-]+/g, "")) : NaN;
+
+  return { date, type, amount: isNaN(amount) ? 0 : amount, balance: isNaN(balance) ? null : balance, description: desc };
+}
+
+export default function PesaflowApp() {
+  const [transactions, setTransactions] = useState([]);
+  const [error, setError] = useState(null);
+  const [title] = useState("Pesaflow");
+
+  function handleFileUpload(file) {
+    setError(null);
+    if (!file) return;
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (results) => {
+        const rows = results.data.map(normalizeRow).filter((r) => r.date !== null);
+        if (rows.length === 0) setError("No valid rows parsed. Check CSV headers and date format.");
+        setTransactions(rows.sort((a, b) => new Date(a.date) - new Date(b.date)));
+      },
+      error: (err) => setError(String(err)),
+    });
+  }
+
+  function handlePasteText(text) {
+    setError(null);
+    Papa.parse(text, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (results) => {
+        const rows = results.data.map(normalizeRow).filter((r) => r.date !== null);
+        if (rows.length === 0) setError("No valid rows parsed. Check CSV headers and date format.");
+        setTransactions(rows.sort((a, b) => new Date(a.date) - new Date(b.date)));
+      },
+      error: (err) => setError(String(err)),
+    });
+  }
+
+  const daily = useMemo(() => {
+    const map = {};
+    transactions.forEach((t) => {
+      if (!t.date) return;
+      if (!map[t.date]) map[t.date] = { date: t.date, income: 0, expense: 0, volume: 0 };
+      const day = map[t.date];
+      if (t.type === "received") day.income += Math.abs(t.amount);
+      else if (t.type === "sent") day.expense += Math.abs(t.amount);
+      else {
+        if (t.amount >= 0) day.income += Math.abs(t.amount);
+        else day.expense += Math.abs(t.amount);
+      }
+      day.volume += Math.abs(t.amount);
+    });
+    const arr = Object.values(map).sort((a, b) => new Date(a.date) - new Date(b.date));
+    arr.forEach((d) => (d.profit = Number((d.income - d.expense).toFixed(2))));
+    return arr;
+  }, [transactions]);
+
+  const summary = useMemo(() => {
+    if (!daily || daily.length === 0) return {};
+    const last = daily[daily.length - 1];
+    const yesterday = daily.length >= 2 ? daily[daily.length - 2] : null;
+    const totalLossDays = daily.filter((d) => d.profit < 0).length;
+    const totalIncome = daily.reduce((s, d) => s + d.income, 0);
+    const totalExpense = daily.reduce((s, d) => s + d.expense, 0);
+    const balance = transactions.length ? transactions[transactions.length - 1].balance : null;
+    const yesterdayProfit = yesterday ? yesterday.profit : null;
+    const projectedToday = yesterdayProfit != null ? Number((yesterdayProfit * 1).toFixed(2)) : null;
+    return { lastDate: last.date, todayProfit: last.profit, yesterdayProfit, projectedToday, totalLossDays, totalIncome, totalExpense, balance };
+  }, [daily, transactions]);
+
+  return (
+    <div style={{ flex: 1, padding: 20 }}>
+      <h1 style={{ color: MPESA_GREEN, fontSize: 28, fontWeight: "bold" }}>{title}</h1>
+      <p style={{ marginBottom: 10 }}>Understand it, grow it</p>
+
+      {error && <p style={{ color: "red" }}>{error}</p>}
+
+      <button
+        onClick={() => {
+          const sample = "Date,Type,Amount,Balance,Description\n2025-09-01,Received,5000,5000,Salary\n2025-09-02,Sent,1200,3800,Groceries\n2025-09-02,Sent,300,3500,Transport\n2025-09-03,Received,2000,5500,Biz income\n";
+          handlePasteText(sample);
+        }}
+        style={{ backgroundColor: MPESA_GREEN, color: "white", padding: 10, borderRadius: 6 }}
+      >
+        Load sample data
+      </button>
+
+      <div style={{ marginTop: 20 }}>
+        <h2>Overview</h2>
+        <p>Current Balance: {summary.balance ?? "—"}</p>
+        <p>Yesterday Profit: {summary.yesterdayProfit ?? "—"}</p>
+        <p>Today Profit: {summary.todayProfit ?? "—"}</p>
+        <p>Projected Today: {summary.projectedToday ?? "—"}</p>
+        <p>Loss Days: {summary.totalLossDays ?? 0}</p>
+      </div>
+    </div>
+  );
+}
+EOF
+
+# commit and push to GitHub
+git add .
+git commit -m "Initial Pesaflow React Native app"
+git branch -M main
+git remote add origin https://github.com/YOUR-USERNAME/pesaflow.git
+git push -u origin main
